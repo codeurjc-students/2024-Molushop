@@ -31,7 +31,8 @@ impl PanelProductCreatePage {
         PanelProductCreatePage {
             user_logged: false,
             categories: categories.iter().map(|c| c.to_info()).collect(),
-            routes, page_name: "Categorias".to_string(),
+            routes,
+            page_name: format!("Nuevo producto - {}", store_name),
             panel_nav,
             store_id,
             store_name,

@@ -64,7 +64,8 @@ pub async fn start_session(user_id: &Uuid, req: &HttpRequest, pool: &DbPool) -> 
         is_revoked: &false,
         ip_address: ip.as_ref(),
         user_agent,
-        device_info: Some("por ahora xd"),
+        // Sin uso: el navegador ya queda en `user_agent`.
+        device_info: None,
     };
     insert_session(session, pool)
         .await
