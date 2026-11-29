@@ -102,7 +102,8 @@
                 >
                 <div class="m-field form-group">
                     <label class="m-label">Precio (€)</label>
-                    <input type="number" class="m-input" step="0.01" min="0" name="regular" value="{{prices.actual_price}}">
+                    <input type="number" class="m-input" step="0.01" min="0" name="regular" required
+                        value="{% if let Some(price) = prices.actual_price %}{{price}}{% endif %}">
                 </div>
                 <div class="m-field form-group">
                     <label class="m-check">

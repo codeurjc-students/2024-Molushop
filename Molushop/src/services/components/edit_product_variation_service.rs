@@ -7,17 +7,23 @@ type DbPool = Pool<AsyncPgConnection>;
 
 use crate::models::components::edit_product_variation_model::*;
 use crate::services::price_service::{get_variation_discount, get_variation_price};
-use crate::services::variation_service::{get_variation_stock, get_identifier_options, get_product_variation, get_variation_identifiers};
+use crate::services::variation_service::{get_identifier_options_on, get_product_variation, get_variation_identifiers};
+use crate::utils::db::get_connection;
 use bigdecimal::BigDecimal;
 
 //hacer un vec de variations
  
+/// Los datos del editor de una variación, con una sola conexión. Puede no tener
+/// precio todavía: el editor se abre igual, que es donde se le pone.
+///
 /// No comprueba propiedad: el handler llama antes a `can_edit_variation`.
 pub async fn start(product_var_id:&Uuid, pool:&DbPool) -> Result<ProductVariationEdit,Error>{
 
+    let connection = &mut get_connection(pool).await?;
+
     //primero obtener la variación //se va a obtener a partir del id de la variación directamente
     //va a ser editable por el usuario --> que el usuario
-    let product_var = get_product_variation(&product_var_id, pool).await?;
+    let product_var = get_product_variation(product_var_id, connection).await?;
     //obtener los atributos del usuari    
 
     //obtener el vector  de Atributos:
@@ -37,46 +43,35 @@ pub async fn start(product_var_id:&Uuid, pool:&DbPool) -> Result<ProductVariatio
     //obtener el precio actual de la variación a partir de el id de la variación y de su moneda, en este caso EUR
     let currency = String::from("EUR");
 
-    let price_base = get_variation_price(&product_var_id,&currency,&pool).await?;
-    let mut sale_price= BigDecimal::from(0);
-    let mut sale_active=false;
-    let discount_result  = get_variation_discount(&product_var_id, 0, &currency, &pool).await;
-    match discount_result{
-        Ok(disc)=>{
-            sale_price=disc.discount_value;
-            sale_active=true;
-        },
-        Err(_e)=>{
-
-        }
-    }
-
-    let _big_decimal_aux = BigDecimal::from(20);
+    let price_base = get_variation_price(product_var_id, &currency, connection).await?;
+    // Un fallo de la BD no es "sin oferta": el formulario saldría con la oferta
+    // desactivada y, al guardar el precio, se borraría la que hay.
+    let discount = get_variation_discount(product_var_id, 0, &currency, connection).await?;
+    let sale_active = discount.is_some();
+    let sale_price = discount.map_or_else(|| BigDecimal::from(0), |d| d.discount_value);
 
     let prices = Prices{
-        actual_price: price_base.price,
+        actual_price: price_base.map(|p| p.price),
         sale_active,
         sale_price
     };
 
-    let identifiers_base = get_variation_identifiers(&product_var_id,&pool).await?;
+    let identifiers_base = get_variation_identifiers(product_var_id, connection).await?;
     //Ahora con esos identifiers --> hacer 
     let identifiers = identifiers_base
         .iter()
         .map(|a| Identifier{name:a.identifier.clone(),value:a.value.clone()})
         .collect();
 
-    let name_options = get_identifier_options(&pool).await?;
+    let name_options = get_identifier_options_on(connection).await?;
 
     let identifiers = Identifiers{
         identifiers,
         name_options
     };
 
-    let stock_number = get_variation_stock(&product_var_id, &pool).await?;
-
     let stock = Stock{
-        number:stock_number
+        number: product_var.stock
     };
 
     let product_variation_edit = ProductVariationEdit{

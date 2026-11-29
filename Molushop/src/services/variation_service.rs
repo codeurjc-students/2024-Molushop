@@ -46,15 +46,13 @@ type DbPool = Pool<AsyncPgConnection>;
     Ok(new_id)
  }
 
-pub async fn get_product_variation(variation_id: &Uuid, pool: &DbPool) -> Result<ProductVariation, Error> {
+pub async fn get_product_variation(variation_id: &Uuid, connection: &mut AsyncPgConnection) -> Result<ProductVariation, Error> {
     use crate::schema::product_variations as pv;
-    let connection = &mut get_connection(pool).await?;
     pv::table.find(variation_id).first::<ProductVariation>(connection).await
 }
 
-pub async fn get_variation_identifiers(variation_id: &Uuid, pool: &DbPool) -> Result<Vec<IdentifierVariation>, Error> {
+pub async fn get_variation_identifiers(variation_id: &Uuid, connection: &mut AsyncPgConnection) -> Result<Vec<IdentifierVariation>, Error> {
     use crate::schema::product_variations_identifiers as pvi;
-    let connection = &mut get_connection(pool).await?;
     pvi::table
         .filter(pvi::product_variation_id.eq(variation_id))
         .load::<IdentifierVariation>(connection)
@@ -123,19 +121,18 @@ pub async fn set_variation_identifiers(
 
 /// Los nombres de identificador que se ofrecen al elegir (EAN, ISBN...).
 pub async fn get_identifier_options(pool: &DbPool) -> Result<Vec<String>, Error> {
-    use crate::schema::identifiers_var;
     let connection = &mut get_connection(pool).await?;
+    get_identifier_options_on(connection).await
+}
+
+/// Como [`get_identifier_options`], con la conexión ya abierta.
+pub async fn get_identifier_options_on(connection: &mut AsyncPgConnection) -> Result<Vec<String>, Error> {
+    use crate::schema::identifiers_var;
     identifiers_var::table
         .select(identifiers_var::value)
         .order_by(identifiers_var::value.asc())
         .load::<String>(connection)
         .await
-}
-
-pub async fn get_variation_stock(variation_id: &Uuid, pool: &DbPool) -> Result<i32, Error> {
-    use crate::schema::product_variations as pv;
-    let connection = &mut get_connection(pool).await?;
-    pv::table.find(variation_id).select(pv::stock).first::<i32>(connection).await
 }
 
 pub async fn set_variation_stock(variation_id: &Uuid, stock: i32, pool: &DbPool) -> Result<usize, Error> {

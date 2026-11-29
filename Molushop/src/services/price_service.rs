@@ -48,14 +48,14 @@ pub async fn insert_variation_prices(
 }
 
 /// El precio de la variación en esa moneda, sin descuento (va aparte:
-/// `get_variation_discount`).
-pub async fn get_variation_price(variation_id: &Uuid, currency: &str, pool: &DbPool) -> Result<Price, Error> {
-    let connection = &mut get_connection(pool).await?;
+/// `get_variation_discount`). `None` si todavía no tiene: no es un error.
+pub async fn get_variation_price(variation_id: &Uuid, currency: &str, connection: &mut AsyncPgConnection) -> Result<Option<Price>, Error> {
     crate::schema::prices::table
         .filter(crate::schema::prices::variation_id.eq(variation_id))
         .filter(crate::schema::prices::currency.eq(currency))
         .first::<Price>(connection)
         .await
+        .optional()
 }
 
 pub async fn update_variation_price(form:&PriceData, var_id:&Uuid,price_insert: &BigDecimal,currency_insert: &str,pool:&DbPool)-> Result<usize,Error>{
@@ -173,15 +173,16 @@ pub async fn update_variation_price(form:&PriceData, var_id:&Uuid,price_insert: 
         }).await
 }
 
-pub async fn get_variation_discount(variation_id: &Uuid, discount_type: i16, currency: &str, pool: &DbPool) -> Result<Discounts, Error> {
+/// El descuento de la variación, o `None` si no tiene.
+pub async fn get_variation_discount(variation_id: &Uuid, discount_type: i16, currency: &str, connection: &mut AsyncPgConnection) -> Result<Option<Discounts>, Error> {
     use crate::schema::discounts;
-    let connection = &mut get_connection(pool).await?;
     discounts::table
         .filter(discounts::variation_id.eq(variation_id))
         .filter(discounts::discount_type.eq(discount_type))
         .filter(discounts::currency.eq(currency))
         .first::<Discounts>(connection)
         .await
+        .optional()
 }
 
 #[derive(Queryable, Debug, Clone)]
