@@ -139,7 +139,9 @@ pub async fn product_in_store(
     })
 }
 
-/// Lee los roles de un usuario: una consulta para el admin y otra para sus tiendas.
+/// Lee los roles de un usuario en una consulta: una fila por tienda de la que
+/// es miembro, o una sola con la tienda a NULL si no tiene ninguna. `admins`
+/// comparte la clave con `base_user`, así que no repite filas.
 ///
 /// Se llama en cada petición del panel (no se guarda en el token), así que
 /// quitarle a alguien la fila de `admins` o `seller` surte efecto al momento.
@@ -152,30 +154,36 @@ pub async fn get_panel_user(user_id: &Uuid, pool: &DbPool) -> Result<PanelUser, 
         .await
         .map_err(|e| format!("Error obteniendo conexión para los roles: {:?}", e))?;
 
-    let (username, admin_id): (String, Option<Uuid>) = base_user::table
+    type RoleRow = (String, Option<Uuid>, Option<(Uuid, String, i16)>);
+    let rows: Vec<RoleRow> = base_user::table
         .left_join(admins::table)
+        .left_join(store_members::table.inner_join(seller::table))
         .filter(base_user::id.eq(user_id))
-        .select((base_user::username, admins::id.nullable()))
-        .first(connection)
+        .select((
+            base_user::username,
+            admins::id.nullable(),
+            (seller::id, seller::store_name, seller::status).nullable(),
+        ))
+        .order_by(seller::store_name)
+        .load(connection)
         .await
         .map_err(|e| format!("Error leyendo los roles del usuario {}: {:?}", user_id, e))?;
 
-    let stores = store_members::table
-        .inner_join(seller::table)
-        .filter(store_members::user_id.eq(user_id))
-        .select((seller::id, seller::store_name, seller::status))
-        .order_by(seller::store_name)
-        .load::<(Uuid, String, i16)>(connection)
-        .await
-        .map_err(|e| format!("Error leyendo las tiendas del usuario {}: {:?}", user_id, e))?
+    // Sin filas, el usuario no existe: sin acceso.
+    let (username, is_admin) = match rows.iter().next() {
+        Some((username, admin_id, _)) => (username.clone(), admin_id.is_some()),
+        None => return Err(format!("El usuario {} no existe", user_id)),
+    };
+    let stores = rows
         .into_iter()
+        .filter_map(|(_, _, store)| store)
         .map(|(id, store_name, status)| PanelStore { id, store_name, status })
         .collect();
 
     Ok(PanelUser {
         user_id: *user_id,
         username,
-        is_admin: admin_id.is_some(),
+        is_admin,
         stores,
     })
 }
@@ -226,31 +234,45 @@ pub async fn can_edit_product(
 }
 
 /// Igual que [`can_edit_product`] pero partiendo de una variación: la variación
-/// es del dueño de su producto. `Ok(false)` si la variación no existe.
+/// es del dueño de su producto. `Ok(false)` si la variación no existe. Las
+/// condiciones son las mismas: si cambian allí, también aquí.
 pub async fn can_edit_variation(
     panel_user: &PanelUser,
     variation_id: &Uuid,
     pool: &DbPool,
 ) -> Result<bool, String> {
-    let product_id: Option<Uuid> = {
-        let connection = &mut pool
-            .get()
-            .await
-            .map_err(|e| format!("Error obteniendo conexión para la propiedad: {:?}", e))?;
+    let store_ids = panel_user.manageable_store_ids();
+    if !panel_user.is_admin && store_ids.is_empty() {
+        return Ok(false);
+    }
 
-        product_variations::table
-            .filter(product_variations::id.eq(variation_id))
-            .select(product_variations::product_id)
-            .first(connection)
+    let connection = &mut pool
+        .get()
+        .await
+        .map_err(|e| format!("Error obteniendo conexión para la propiedad: {:?}", e))?;
+
+    let product = product_variations::table
+        .inner_join(products::table)
+        .filter(product_variations::id.eq(variation_id))
+        .filter(products::status.ne(PRODUCT_DELETED));
+
+    let query_result = if panel_user.is_admin {
+        diesel::select(diesel::dsl::exists(product))
+            .get_result::<bool>(connection)
             .await
-            .optional()
-            .map_err(|e| {
-                format!("Error leyendo el producto de la variación {}: {:?}", variation_id, e)
-            })?
+    } else {
+        diesel::select(diesel::dsl::exists(
+            product.filter(diesel::dsl::exists(
+                product_seller::table
+                    .filter(product_seller::product_id.eq(products::id))
+                    .filter(product_seller::seller_id.eq_any(store_ids)),
+            )),
+        ))
+        .get_result::<bool>(connection)
+        .await
     };
 
-    match product_id {
-        Some(product_id) => can_edit_product(panel_user, &product_id, pool).await,
-        None => Ok(false),
-    }
+    query_result.map_err(|e| {
+        format!("Error comprobando la propiedad de la variación {}: {:?}", variation_id, e)
+    })
 }

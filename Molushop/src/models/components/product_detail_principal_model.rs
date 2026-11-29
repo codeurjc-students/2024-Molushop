@@ -31,8 +31,7 @@ pub struct ProductDetailPrincipalData{
     pub variations_with_stock_status: Vec<Variation>,
     pub rating_average: f64,
     pub rating_count: i64,
-    /// Si el usuario lo tiene en favoritos. No sale de la consulta del
-    /// producto: lo pone la ruta de la ficha cuando hay sesión.
+    /// Si el usuario lo tiene en favoritos (sin sesión, `false`).
     #[serde(default)]
     pub is_favorite: bool,
 }
@@ -261,7 +260,7 @@ impl From<ProductForPageRow> for ProductDetailPrincipalData {
 
             rating_average: db.rating_average,
             rating_count: db.rating_count,
-            is_favorite: false,
+            is_favorite: db.is_favorite,
         }
     }
 }

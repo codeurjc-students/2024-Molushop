@@ -14,11 +14,14 @@ use crate::models::components::order_detail_v1::ORDER_DELIVERED;
 use crate::models::error::ServiceError;
 use crate::models::db::RatingSummaryRow;
 use crate::schema::{base_user, order_items, orders, product_variations, ratings};
+use crate::utils::db::get_connection;
 
 type DbPool = Pool<AsyncPgConnection>;
 
 /// Las opiniones de un producto: el resumen (media y reparto de estrellas) y la
 /// lista, de la más reciente a la más antigua.
+///
+/// Recibe la conexión: en la ficha es la misma que la del producto y la barra.
 ///
 /// Son DOS consultas y no una: el resumen cuenta TODAS las opiniones y la lista
 /// trae sólo las que se pintan. Meterlas en la misma repetiría la media en cada
@@ -30,19 +33,11 @@ pub async fn get_product_reviews_object(
     product_id: &Uuid,
     page: i64,
     user_id: Option<&Uuid>,
-    pool: &DbPool,
+    connection: &mut AsyncPgConnection,
 ) -> ProductReviewsData {
     // La página llega de la URL, así que puede venir con cualquier cosa.
     let page = page.max(1);
     let logged = user_id.is_some();
-
-    let connection = &mut match pool.get().await {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = ?e, "could not get a connection for the reviews");
-            return ProductReviewsData::empty(*product_id, logged, false);
-        }
-    };
 
     // Si la comprobación falla, no se enseña el formulario: el POST lo iba a
     // rechazar igual, y es mejor no ofrecer algo que no va a funcionar.
@@ -95,15 +90,18 @@ pub async fn get_product_reviews_object(
     // más grande, no una consulta más cara: el orden sale tal cual del índice
     // idx_ratings_product_created (product_id, created_at DESC) y por eso no se
     // añade ningún criterio de desempate, que obligaría a ordenar de verdad.
-    let rows: Vec<ReviewRow> = match ratings::table
+    let rows: Vec<(Uuid, ReviewRow)> = match ratings::table
         .inner_join(base_user::table)
         .filter(ratings::product_id.eq(product_id))
         .select((
-            ratings::id,
-            base_user::username,
-            ratings::rating_value,
-            ratings::comment,
-            ratings::created_at,
+            ratings::user_id,
+            (
+                ratings::id,
+                base_user::username,
+                ratings::rating_value,
+                ratings::comment,
+                ratings::created_at,
+            ),
         ))
         .order(ratings::created_at.desc())
         .limit(page * PAGE_SIZE)
@@ -117,13 +115,15 @@ pub async fn get_product_reviews_object(
         }
     };
 
-    let items: Vec<ReviewData> = rows.into_iter().map(review_from_row).collect();
-
-    // La propia se busca aparte y no entre `items`: puede estar en una página
-    // que todavía no se ha pedido, y el formulario la necesita igual. Si falla,
-    // el formulario sale en blanco y el UPSERT la corregiría de todas formas.
-    let my_review = match user_id {
-        Some(uid) => match ratings::table
+    // La propia suele venir ya en la lista. Solo se busca aparte si no está y
+    // quedan opiniones sin pedir: puede estar en una de esas páginas, y el
+    // formulario la necesita igual. Si falla, el formulario sale en blanco y el
+    // UPSERT la corregiría de todas formas.
+    let all_loaded = rows.len() as i64 >= summary.total;
+    let listed = user_id.and_then(|uid| rows.iter().find(|(author_id, _)| author_id == uid));
+    let my_review = match (user_id, listed) {
+        (_, Some((_, row))) => Some(review_from_row(row.clone())),
+        (Some(uid), None) if !all_loaded => match ratings::table
             .inner_join(base_user::table)
             .filter(ratings::product_id.eq(product_id))
             .filter(ratings::user_id.eq(uid))
@@ -144,8 +144,10 @@ pub async fn get_product_reviews_object(
                 None
             }
         },
-        None => None,
+        _ => None,
     };
+
+    let items: Vec<ReviewData> = rows.into_iter().map(|(_, row)| review_from_row(row)).collect();
 
     ProductReviewsData::from_db(*product_id, summary, items, page, logged, can_review, my_review)
 }
@@ -172,7 +174,13 @@ pub async fn get_product_reviews_body_render(
     user_id: Option<&Uuid>,
     pool: &DbPool,
 ) -> String {
-    let data = get_product_reviews_object(product_id, page, user_id, pool).await;
+    let data = match get_connection(pool).await {
+        Ok(mut connection) => get_product_reviews_object(product_id, page, user_id, &mut connection).await,
+        Err(e) => {
+            tracing::error!(error = ?e, "could not get a connection for the reviews");
+            ProductReviewsData::empty(*product_id, user_id.is_some(), false)
+        }
+    };
     ProductReviewsV1Body { reviews: data, i18n }.render().unwrap()
 }
 

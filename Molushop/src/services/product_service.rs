@@ -199,8 +199,9 @@ pub async fn get_product_cards(limit: i64, offset: i64, patterns: &[String], ran
     Ok(results)
 }
 
-pub async fn get_product_for_page(product_id: &Uuid, pool:&DbPool)->Result<ProductForPageRow,Error>{
-    let connection = &mut get_connection(pool).await?;
+/// El producto de la ficha. `user_id`: quién la mira, para saber si lo tiene
+/// en favoritos (`None` sin sesión).
+pub async fn get_product_for_page(product_id: &Uuid, user_id: Option<&Uuid>, connection: &mut AsyncPgConnection)->Result<ProductForPageRow,Error>{
     let results = sql_query(r#"
         WITH variacion_prioritaria AS (
             SELECT v.id, v.attributes, pr.price, pr.currency
@@ -283,7 +284,9 @@ pub async fn get_product_for_page(product_id: &Uuid, pool:&DbPool)->Result<Produ
             -- Media y número de opiniones para la cabecera, igual que el
             -- resumen de product_reviews_service (AVG da NULL sin filas).
             (SELECT COALESCE(AVG(r.rating_value), 0)::float8 FROM ratings r WHERE r.product_id = p.id) AS rating_average,
-            (SELECT COUNT(*) FROM ratings r WHERE r.product_id = p.id) AS rating_count
+            (SELECT COUNT(*) FROM ratings r WHERE r.product_id = p.id) AS rating_count,
+            -- El corazón. Sin sesión $2 es NULL y no hay ninguna fila: false.
+            EXISTS (SELECT 1 FROM favorites f WHERE f.product_id = p.id AND f.user_id = $2) AS is_favorite
         FROM Products p
         LEFT JOIN LATERAL (
             -- En el orden del carrito: la principal y después display_order.
@@ -308,6 +311,7 @@ pub async fn get_product_for_page(product_id: &Uuid, pool:&DbPool)->Result<Produ
         WHERE p.id = $1 AND p.status = 1
         GROUP BY p.id, p.name, p.brand, pr.currency, s.store_name, s.id, img_agg.lista_imagenes;
     "#).bind::<diesel::sql_types::Uuid,_>(product_id)
+        .bind::<diesel::sql_types::Nullable<diesel::sql_types::Uuid>,_>(user_id)
         .get_result::<ProductForPageRow>(connection).await?;
     Ok(results)
 }

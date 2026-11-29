@@ -160,5 +160,8 @@ pub struct ProductForPageRow{
     #[diesel(sql_type = diesel::sql_types::Double)]
     pub rating_average: f64,
     #[diesel(sql_type = diesel::sql_types::BigInt)]
-    pub rating_count: i64
+    pub rating_count: i64,
+    /// Si el usuario de la petición lo tiene en favoritos (sin sesión, `false`).
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    pub is_favorite: bool
 }

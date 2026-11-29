@@ -22,15 +22,29 @@ use crate::utils::db::get_connection;
 /// carrito a 0 (la barra sigue sabiendo que hay sesión).
 pub async fn shop_nav(user_id: Option<&Uuid>, pool: &DbPool) -> (bool, Nav1Data) {
     let found = match user_id {
-        Some(uid) => match nav_user(uid, pool).await {
-            Ok(found) => found,
-            Err(e) => {
-                tracing::error!(error = ?e, "could not load the logged user");
-                None
-            }
+        Some(uid) => match get_connection(pool).await {
+            Ok(mut connection) => nav_user(uid, &mut connection).await,
+            Err(e) => Err(e),
         },
-        None => None,
+        None => Ok(None),
     };
+    build_shop_nav(user_id, found)
+}
+
+/// Como [`shop_nav`], para la página que ya tiene una conexión abierta.
+pub async fn shop_nav_on(user_id: Option<&Uuid>, connection: &mut AsyncPgConnection) -> (bool, Nav1Data) {
+    let found = match user_id {
+        Some(uid) => nav_user(uid, connection).await,
+        None => Ok(None),
+    };
+    build_shop_nav(user_id, found)
+}
+
+fn build_shop_nav(user_id: Option<&Uuid>, found: Result<Option<(String, i64)>, Error>) -> (bool, Nav1Data) {
+    let found = found.unwrap_or_else(|e| {
+        tracing::error!(error = ?e, "could not load the logged user");
+        None
+    });
     let user_logged = found.is_some();
     let (name, cart_count) = found.unwrap_or_default();
     let nav1 = Nav1Data {
@@ -45,8 +59,7 @@ pub async fn shop_nav(user_id: Option<&Uuid>, pool: &DbPool) -> (bool, Nav1Data)
 
 /// El nombre del usuario y las unidades de su carrito activo (0 sin carrito).
 /// `None` si el usuario ya no existe.
-async fn nav_user(user_id: &Uuid, pool: &DbPool) -> Result<Option<(String, i64)>, Error> {
-    let connection = &mut get_connection(pool).await?;
+async fn nav_user(user_id: &Uuid, connection: &mut AsyncPgConnection) -> Result<Option<(String, i64)>, Error> {
     let cart_units = carts::table
         .inner_join(cart_products::table)
         .filter(carts::user_id.eq(user_id))
