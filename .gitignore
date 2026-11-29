@@ -1,4 +1,6 @@
 Molushop/target
+# rust-analyzer crea target/ en la raíz si se abre el repo entero en VS Code
+/target
 Molushop/.env
 Molushop/.env.*
 .vscode
